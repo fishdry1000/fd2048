@@ -4,7 +4,7 @@ use crossterm::{
     cursor::{Hide, MoveTo},
     event::{Event, KeyCode, KeyEvent, KeyModifiers, read},
     execute, queue,
-    style::{Color, Print, ResetColor, SetForegroundColor},
+    style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
     terminal::{self, Clear, ClearType, enable_raw_mode},
 };
 use rand::{Rng, RngExt, rngs::SmallRng};
@@ -14,42 +14,48 @@ struct Map<R: Rng>([[u8; 4]; 4], usize, R);
 
 impl<R: Rng> Map<R> {
     fn write(&self, out: &mut Stdout) -> std::io::Result<()> {
-        let (x, mut y) = calc_pos(0.5, 0.5, 22, 8)?;
+        const WIDTH: u16 = 24;
+        const HEIGHT: u16 = 10;
+        let (columns, rows) = terminal::size()?;
+        let x = columns.saturating_sub(WIDTH) / 2;
+        let mut y = rows.saturating_sub(HEIGHT) / 2;
+        let blank = " ".repeat(WIDTH as usize);
         queue!(
             out,
             ResetColor,
+            SetBackgroundColor(Color::Black),
+            SetForegroundColor(Color::Grey),
             MoveTo(x, y),
-            Print(format!("SCORE {:16}", self.1)),
+            Print(&blank),
+            MoveTo(x, y + 1),
+            Print(format_args!("  SCORE {:14}  ", self.1)),
             MoveTo(x, y + 2),
-            Print("+--------------------+")
+            Print(&blank),
+            MoveTo(x, y + 3),
+            Print(" ╭────────────────────╮ ")
         )?;
-        y += 3;
+        y += 4;
         for i in self.0 {
-            queue!(out, MoveTo(x, y), Print("|"))?;
-            for j in i {
-                let color = match j {
-                    0 => {
-                        queue!(out, Print("    ."))?;
-                        continue;
-                    }
-                    1 => Color::Grey,
-                    2 => Color::Yellow,
-                    3 => Color::Red,
-                    4 => Color::DarkGreen,
-                    5 => Color::Green,
-                    _ => Color::Blue,
+            queue!(out, MoveTo(x, y), Print(" │"))?;
+            for exponent in i {
+                let label = if exponent == 0 {
+                    "  .  ".to_owned()
+                } else {
+                    format!("{:^5}", 1 << exponent)
                 };
-                queue!(
-                    out,
-                    SetForegroundColor(color),
-                    Print(format!("{:5}", 1 << j)),
-                    ResetColor
-                )?;
+                queue!(out, SetForegroundColor(tile_color(exponent)), Print(label))?;
             }
-            queue!(out, Print("|"))?;
+            queue!(out, SetForegroundColor(Color::Grey), Print("│ "))?;
             y += 1;
         }
-        queue!(out, MoveTo(x, y), Print("+--------------------+"))
+        queue!(
+            out,
+            MoveTo(x, y),
+            Print(" ╰────────────────────╯ "),
+            MoveTo(x, y + 1),
+            Print(&blank),
+            ResetColor
+        )
     }
 
     fn right(&mut self) -> bool {
@@ -117,19 +123,25 @@ impl<R: Rng> Map<R> {
     }
 }
 
+fn tile_color(exponent: u8) -> Color {
+    const COLORS: [Color; 6] = [
+        Color::Blue,
+        Color::Cyan,
+        Color::Green,
+        Color::Yellow,
+        Color::Red,
+        Color::Magenta,
+    ];
+    let Some(index) = exponent.checked_sub(1) else {
+        return Color::Grey;
+    };
+    COLORS[usize::from(index) % COLORS.len()]
+}
+
 #[derive(Default)]
 struct State<R: Rng> {
     map: Map<R>,
     history: Vec<Map<R>>,
-}
-
-fn calc_pos(x: f64, y: f64, text_w: u16, text_h: u16) -> std::io::Result<(u16, u16)> {
-    let (w, h) = terminal::size()?;
-    let x = ((w as f64 * x) as i32 - text_w as i32 / 2)
-        .clamp(0, w.saturating_sub(text_w as u16) as i32) as u16;
-    let y = ((h as f64 * y) as i32 - text_h as i32 / 2)
-        .clamp(0, h.saturating_sub(text_h as u16) as i32) as u16;
-    Ok((x, y))
 }
 
 fn refresh(state: &State<impl Rng>, out: &mut Stdout) -> std::io::Result<()> {
@@ -162,7 +174,10 @@ fn step(state: &mut State<impl Rng + Clone>, out: &mut Stdout) -> std::io::Resul
                 KeyCode::Char('d') | KeyCode::Right if state.map.right() => break,
                 _ => continue,
             },
-            Event::Resize(_, _) => refresh(state, out)?,
+            Event::Resize(_, _) => {
+                queue!(out, Clear(ClearType::All))?;
+                refresh(state, out)?;
+            }
             _ => continue,
         }
     }
