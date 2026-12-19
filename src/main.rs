@@ -1,11 +1,11 @@
-use std::io::{Write, stdout};
+use std::io::{Stdout, Write, stdout};
 
 use crossterm::{
-    cursor,
+    cursor::{Hide, MoveTo},
     event::{Event, KeyCode, KeyEvent, KeyModifiers, read},
     execute, queue,
     style::{Color, Print, ResetColor, SetForegroundColor},
-    terminal::{self, enable_raw_mode},
+    terminal::{self, Clear, ClearType, enable_raw_mode},
 };
 use rand::{Rng, RngExt, rngs::SmallRng};
 
@@ -13,23 +13,23 @@ use rand::{Rng, RngExt, rngs::SmallRng};
 struct Map<R: Rng>([[u8; 4]; 4], usize, R);
 
 impl<R: Rng> Map<R> {
-    fn write(&self) -> std::io::Result<()> {
+    fn write(&self, out: &mut Stdout) -> std::io::Result<()> {
         let (x, mut y) = calc_pos(0.5, 0.5, 22, 8)?;
         queue!(
-            stdout(),
+            out,
             ResetColor,
-            cursor::MoveTo(x, y),
+            MoveTo(x, y),
             Print(format!("SCORE {:16}", self.1)),
-            cursor::MoveTo(x, y + 2),
+            MoveTo(x, y + 2),
             Print("+--------------------+")
         )?;
         y += 3;
         for i in self.0 {
-            queue!(stdout(), cursor::MoveTo(x, y), Print("|"))?;
+            queue!(out, MoveTo(x, y), Print("|"))?;
             for j in i {
                 let color = match j {
                     0 => {
-                        queue!(stdout(), Print("    ."))?;
+                        queue!(out, Print("    ."))?;
                         continue;
                     }
                     1 => Color::Grey,
@@ -40,21 +40,16 @@ impl<R: Rng> Map<R> {
                     _ => Color::Blue,
                 };
                 queue!(
-                    stdout(),
+                    out,
                     SetForegroundColor(color),
                     Print(format!("{:5}", 1 << j)),
                     ResetColor
                 )?;
             }
-            queue!(stdout(), Print("|"))?;
+            queue!(out, Print("|"))?;
             y += 1;
         }
-        queue!(
-            stdout(),
-            cursor::MoveTo(x, y),
-            SetForegroundColor(Color::Reset),
-            Print("+--------------------+")
-        )
+        queue!(out, MoveTo(x, y), Print("+--------------------+"))
     }
 
     fn right(&mut self) -> bool {
@@ -137,15 +132,14 @@ fn calc_pos(x: f64, y: f64, text_w: u16, text_h: u16) -> std::io::Result<(u16, u
     Ok((x, y))
 }
 
-fn refresh(state: &State<impl Rng>) -> std::io::Result<()> {
-    queue!(stdout(), cursor::MoveDown(1))?;
-    state.map.write()?;
-    stdout().flush()
+fn refresh(state: &State<impl Rng>, out: &mut Stdout) -> std::io::Result<()> {
+    state.map.write(out)?;
+    out.flush()
 }
 
-fn step(state: &mut State<impl Rng + Clone>) -> std::io::Result<bool> {
+fn step(state: &mut State<impl Rng + Clone>, out: &mut Stdout) -> std::io::Result<bool> {
     state.map.new_num();
-    refresh(state)?;
+    refresh(state, out)?;
     loop {
         match read()? {
             Event::Key(KeyEvent {
@@ -168,7 +162,7 @@ fn step(state: &mut State<impl Rng + Clone>) -> std::io::Result<bool> {
                 KeyCode::Char('d') | KeyCode::Right if state.map.right() => break,
                 _ => continue,
             },
-            Event::Resize(_, _) => refresh(state)?,
+            Event::Resize(_, _) => refresh(state, out)?,
             _ => continue,
         }
     }
@@ -178,21 +172,14 @@ fn step(state: &mut State<impl Rng + Clone>) -> std::io::Result<bool> {
 
 fn main() -> std::io::Result<()> {
     enable_raw_mode()?;
-    execute!(
-        stdout(),
-        terminal::Clear(terminal::ClearType::All),
-        cursor::Hide,
-    )?;
+    let mut out = stdout();
+    execute!(out, terminal::Clear(terminal::ClearType::All), Hide)?;
     let mut state: State<SmallRng> = State {
         map: Map([[0; 4]; 4], 0, rand::make_rng()),
         history: Vec::new(),
     };
     state.history.push(state.map.clone());
-    while step(&mut state)? {}
-    execute!(
-        stdout(),
-        cursor::MoveTo(0, 0),
-        terminal::Clear(terminal::ClearType::All),
-    )?;
+    while step(&mut state, &mut out)? {}
+    execute!(out, MoveTo(0, 0), Clear(ClearType::All))?;
     Ok(())
 }
